@@ -1,0 +1,127 @@
+# session-keeper
+
+![session-keeper](docs/assets/hero.svg)
+
+[![Tests](https://img.shields.io/badge/tests-19%2F19-brightgreen.svg)](test-session-keeper.py)
+[![Python](https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-blue.svg)](session-keeper.py)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+**Your browser logins keep dying — after VM replacements, profile migrations, browser restarts for maintenance, cloud-box suspends. session-keeper makes them survive.**
+
+It checks every profile's sessions from the cookie database, snapshots the session-critical files with checksums, wraps browser restarts in a snapshot → graceful-close → verify → auto-restore sequence, and watches for logouts so you hear about them in minutes — not when tomorrow's job fails.
+
+```console
+$ session-keeper --config config.json check
+main-chrome  google        OK          expires 2027-12-28
+main-chrome  x             OK          expires 2027-11-22
+main-chrome  telegram-web  OK          storage marker present
+work         google        LOGGED_OUT  key cookie missing
+```
+
+## Why logins actually die
+
+| Cause | Preventable? | How session-keeper helps |
+|---|---|---|
+| Chrome killed uncleanly (VM replaced, `kill -9`, suspend mid-write) → cookie DB / leveldb inconsistent | Yes | Graceful CDP `Browser.close` in `safe-restart`; snapshots to restore from |
+| Profile copied while Chrome running, or copied incompletely (leveldb `.log` missing) | Yes | Snapshot/restore copies the complete session file set, verified by sha256 manifest |
+| Browser restarted for maintenance (profile moves, session moves) with no backup | Yes | `safe-restart` snapshots first and auto-restores if a session degrades |
+| Cookie silently expires | Detectable | `check` reports `EXPIRING` days ahead (default 7) |
+| Server force-signs you out (Google security sign-out on IP/device change, password change, ban) | **No** | Detected within one watch interval; a human still has to log in again |
+
+That last row is the honest limit: no tool can stop Google from signing you out when it decides your IP or device changed. What session-keeper eliminates is every *self-inflicted* logout — and it turns the rest from "discovered at job-failure time" into "alerted within minutes, with a restore point ready".
+
+## Commands
+
+```bash
+session-keeper --config config.json check [--json]     # per profile+site verdicts, read-only
+session-keeper --config config.json snapshot [--profile NAME]
+session-keeper --config config.json restore --profile NAME [--at TS] [--force]
+session-keeper --config config.json safe-restart --profile NAME -- <restart command...>
+session-keeper --config config.json watch [--interval 900] [--once] [--alert-cmd CMD...]
+```
+
+- **check** — reads each profile's `Cookies` DB (copied to temp first, safe while Chrome runs) and Local Storage markers. Verdicts: `OK`, `EXPIRING`, `LOGGED_OUT`, `NO_DB`. Built-in sites: `google`, `x`, `telegram-web`, `github`, `discord`; add your own in config. Note: this is a cookie/storage-level check — it proves the session material exists and is unexpired, not that the server still honors it.
+- **snapshot** — copies `Cookies` (+journal/wal), `Local Storage/leveldb`, `Session Storage` into `backup_dir/<profile>/<timestamp>/` with a `manifest.json` (sha256 + sizes + the check verdicts at snapshot time). Keeps the last N (default 5).
+- **restore** — puts a snapshot back. Refuses while that profile's Chrome is running (detected by user-data-dir + real Chrome binary, never matches grep pipelines), keeps a `pre-restore-*` copy of the current state.
+- **safe-restart** — the maintenance wrapper: snapshot → graceful close via CDP `Browser.close` (minimal stdlib WebSocket client; falls back to SIGTERM to the profile's main process) → run your restart command → re-check → **auto-restore the snapshot if any session that was OK is now logged out**.
+- **watch** — loop: detect `OK → LOGGED_OUT` transitions, append to `alerts.jsonl`, run an optional alert command, and take a daily snapshot while everything is healthy. `--once` for cron.
+
+## How safe-restart works
+
+```mermaid
+flowchart TD
+    A[snapshot + record verdicts] --> B[graceful close: CDP Browser.close]
+    B --> C[run your restart command]
+    C --> D[re-check sessions]
+    D -->|all intact| E[done]
+    D -->|a session degraded| F[close Chrome, restore snapshot]
+    F --> G[report: relaunch + verify]
+```
+
+## Configuration
+
+```json
+{
+  "backup_dir": "~/session-keeper-backups",
+  "keep_snapshots": 7,
+  "warn_days": 7,
+  "profiles": [
+    {"name": "main-chrome", "user_data_dir": "~/.config/google-chrome",
+     "profile_dir": "Default", "cdp_port": 9333,
+     "sites": ["google", "x", "telegram-web"]},
+    {"name": "all-chromium", "user_data_dir": "~/.config/chromium",
+     "discover": true, "sites": ["google", "x"]}
+  ],
+  "sites": {
+    "mysite": {"hosts": [".example.com"], "cookies": ["session_id"],
+               "storage_markers": ["auth_token"]}
+  }
+}
+```
+
+- `profile_dir` names one profile; `"discover": true` finds every subdir containing a Cookies DB (including nested instance dirs like `chromium-telegram/<Name>/Default`).
+- A site is `OK` when any listed key cookie exists on a matching host and is unexpired, or when a storage marker is found in Local Storage leveldb (for token-in-localStorage sites like Telegram Web).
+- Google's current scheme is covered: `SID` family **and** `GMAIL_AT` / `__Secure-OSID` / `OSID` (newer Google sessions may have no `SID` at all — checking only `SID` produces false `LOGGED_OUT`).
+
+## Remote/cloud browsers
+
+The tool is a single stdlib-only Python file, so it runs anywhere Python 3 does — including inside cloud desktops/boxes. Copy `session-keeper.py` + a config into the box, run `check`/`snapshot` there, and collect the JSON. Snapshots stay inside the box next to the profile they protect.
+
+## Real-world verification
+
+Deployed against 10 VM Chrome profiles and 10 cloud-box Chromium fleets (each with nested Telegram instances):
+
+- VM: 10/10 profiles `google=OK, x=OK, telegram-web=OK`; snapshots taken (4 MB total).
+- Boxes: 10/10 active profiles `google=OK, x=OK, telegram-web=OK` after calibrating Google's OSID/GMAIL_AT scheme (the first run false-reported `LOGGED_OUT` for 7 boxes — the tool's own check caught the calibration bug before any restore decision was based on it).
+- Test suite: **19 PASS, 0 FAIL** — verdicts (OK/EXPIRING/LOGGED_OUT/NO_DB), snapshot/restore byte-identical roundtrip, prune, discover, safe-restart auto-restore on simulated corruption, watch alert transitions, no self-matching process detection.
+
+## Safety rules
+
+- `check` and `snapshot` never modify profiles; cookie DBs are read from temp copies.
+- `restore` refuses while the profile's Chrome runs and always keeps a pre-restore copy.
+- Snapshots contain live session cookies — treat `backup_dir` like a password vault (it is gitignored in this repo; keep it out of shared storage).
+- No credentials are ever printed; cookie *values* are never read (only host, name, expiry).
+
+## FAQ
+
+**Can this stop Google signing me out after a profile migration?**
+No — that sign-out is server-side (IP/device change). What it does: snapshot before the migration, detect the sign-out immediately after, and restore if the cause was local corruption rather than Google's decision.
+
+**Does `check` prove I'm really logged in?**
+It proves unexpired session material exists locally. A server can still reject it. Pair `watch` alerts with your own job-level verification for full certainty.
+
+**Why not just copy the whole profile?**
+You can, but session files are a few MB versus gigabytes of cache — and copying a live profile is exactly how sessions get corrupted. Snapshot takes the small, complete, checksummed set that matters.
+
+## Layout
+
+```
+session-keeper.py        the tool (stdlib only)
+test-session-keeper.py   fixture tests (19 checks, no real profiles)
+examples/config.json     example configuration
+docs/assets/hero.svg
+```
+
+## License
+
+MIT

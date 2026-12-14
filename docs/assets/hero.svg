@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b2f66"/><stop offset="1" stop-color="#2563eb"/></linearGradient></defs>
+  <rect width="1200" height="320" rx="24" fill="url(#g)"/>
+  <text x="60" y="120" font-family="monospace" font-size="54" fill="#ffffff" font-weight="bold">session-keeper</text>
+  <text x="60" y="175" font-family="monospace" font-size="26" fill="#bfdbfe">your logins survive restarts, migrations, and VM replacements</text>
+  <text x="60" y="240" font-family="monospace" font-size="22" fill="#93c5fd">check · snapshot · safe-restart · restore · watch</text>
+  <text x="60" y="285" font-family="monospace" font-size="20" fill="#dbeafe">✓ google OK   ✓ x OK   ✓ telegram OK — detected in minutes, not at job failure</text>
+</svg>

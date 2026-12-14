@@ -1,0 +1,24 @@
+{
+  "backup_dir": "~/session-keeper-backups",
+  "keep_snapshots": 7,
+  "profiles": [
+    {
+      "name": "chromium",
+      "user_data_dir": "~/.config/chromium",
+      "discover": true,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "chromium-telegram",
+      "user_data_dir": "~/.config/chromium-telegram",
+      "discover": true,
+      "sites": [
+        "telegram-web"
+      ]
+    }
+  ]
+}

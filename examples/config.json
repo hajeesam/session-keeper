@@ -1,0 +1,16 @@
+{
+  "backup_dir": "~/session-keeper-backups",
+  "keep_snapshots": 7,
+  "warn_days": 7,
+  "profiles": [
+    {"name": "main-chrome", "user_data_dir": "~/.config/google-chrome",
+     "profile_dir": "Default", "cdp_port": 9333,
+     "sites": ["google", "x", "telegram-web", "github"]},
+    {"name": "all-chromium", "user_data_dir": "~/.config/chromium",
+     "discover": true, "sites": ["google", "x"]}
+  ],
+  "sites": {
+    "mysite": {"hosts": [".example.com"], "cookies": ["session_id"],
+               "storage_markers": ["auth_token"]}
+  }
+}

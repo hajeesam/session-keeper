@@ -1,0 +1,116 @@
+{
+  "backup_dir": "~/session-keeper-backups",
+  "keep_snapshots": 7,
+  "profiles": [
+    {
+      "name": "vm-p1",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 1",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p2",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 2",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p3",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 3",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p4",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 4",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p5",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 5",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p6",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 6",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p7",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 7",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p8",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 8",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p9",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 9",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    },
+    {
+      "name": "vm-p10",
+      "user_data_dir": "~/chrome-profiles/chrome-user",
+      "profile_dir": "Profile 10",
+      "cdp_port": 9333,
+      "sites": [
+        "google",
+        "x",
+        "telegram-web"
+      ]
+    }
+  ]
+}
