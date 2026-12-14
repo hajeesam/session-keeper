@@ -122,6 +122,19 @@ examples/config.json     example configuration
 docs/assets/hero.svg
 ```
 
+## Changelog
+
+### v1.1.0 — server-side truth + recovery ladder
+- `deep-check`: CDP background-tab probes (Google/X/Telegram) mapped to the right profile via `chrome://version`; catches server-side sign-outs cookie checks miss.
+- `warmup`: triggers cookie rotation while Chrome lives; snapshot-after-warmup captures fresh cookies (kills the stale-cookie sign-out).
+- `recover`: restore latest good snapshot → relaunch → deep-check; server-invalidated sessions get a prepared login page + `needs-manual-login` alert.
+- `watch` uses deep verdicts for running CDP profiles, runs recovery once per logout transition, snapshots on recovery.
+- `safe-restart`: warmup first, snapshot after graceful close.
+- Real-world: VM profile deep-verified `SIGNED_IN` on Google/X/Telegram; cloud boxes deep-verified where the browser was running (2/10 at deploy time, rest cookie-verified + deep-check engages when their browser is up).
+
+### v1.0.0
+- check / snapshot / restore / safe-restart / watch; Google cookie calibration (GMAIL_AT/OSID) from live deployment.
+
 ## License
 
 MIT

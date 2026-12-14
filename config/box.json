@@ -6,6 +6,7 @@
       "name": "chromium",
       "user_data_dir": "~/.config/chromium",
       "discover": true,
+      "cdp_port": 9222,
       "sites": [
         "google",
         "x",

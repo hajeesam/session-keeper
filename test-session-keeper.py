@@ -122,6 +122,171 @@ check("T18 watch alerts on logout transition", out.returncode == 1 and "LOGGED_O
 # chrome_running_for: no chrome in fixture -> False (and no self-match)
 check("T19 chrome_running_for false on fixture", sk.chrome_running_for(prof, os.path.join(TMP, "udd")) is False)
 
+
+# ---- Mock CDP server for deep-check / warmup / recover tests ----
+import base64, hashlib, socket, threading
+
+class MockCDP:
+    """Scenario: dict site->1/0/-1, or callable(site)->s. Records created targets."""
+    def __init__(self, scenario, profile_dir_name="Profile 1"):
+        self.scenario = scenario
+        self.profile_dir_name = profile_dir_name
+        self.created = []
+        self.targets = {}
+        self._tid = 0
+        self.sock = socket.socket(); self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0)); self.sock.listen(5)
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True); self.thread.start()
+
+    def _serve(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except Exception:
+                return
+            threading.Thread(target=self._handle, args=(c,), daemon=True).start()
+
+    def _handle(self, c):
+        try:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = c.recv(4096)
+                if not chunk: return
+                data += chunk
+            head = data.split(b"\r\n\r\n")[0].decode("latin1")
+            if "Upgrade: websocket" in head:
+                key = [l.split(":", 1)[1].strip() for l in head.split("\r\n") if l.lower().startswith("sec-websocket-key")][0]
+                accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+                c.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+                buf = data.split(b"\r\n\r\n", 1)[1]
+                self._ws_loop(c, buf)
+            else:
+                body = json.dumps({"webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/browser/mock"}).encode()
+                c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        except Exception:
+            pass
+        finally:
+            try: c.close()
+            except Exception: pass
+
+    def _read_frame(self, c, buf):
+        while len(buf) < 2:
+            chunk = c.recv(65536)
+            if not chunk: raise ConnectionError
+            buf += chunk
+        ln = buf[1] & 0x7F; off = 2
+        if ln == 126:
+            while len(buf) < off + 2: buf += c.recv(65536)
+            ln = int.from_bytes(buf[off:off+2], "big"); off += 2
+        elif ln == 127:
+            while len(buf) < off + 8: buf += c.recv(65536)
+            ln = int.from_bytes(buf[off:off+8], "big"); off += 8
+        masked = buf[1] & 0x80
+        mask = b""
+        if masked:
+            while len(buf) < off + 4: buf += c.recv(65536)
+            mask = buf[off:off+4]; off += 4
+        while len(buf) < off + ln: buf += c.recv(65536)
+        payload = buf[off:off+ln]; buf = buf[off+ln:]
+        if masked:
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        return payload, buf
+
+    def _send(self, c, obj):
+        payload = json.dumps(obj).encode()
+        ln = len(payload)
+        if ln < 126: header = bytes([0x81, ln])
+        elif ln < 65536: header = bytes([0x81, 126]) + ln.to_bytes(2, "big")
+        else: header = bytes([0x81, 127]) + ln.to_bytes(8, "big")
+        c.sendall(header + payload)
+
+    def _site_of(self, url):
+        if "google" in url or "mail" in url: return "google"
+        if "x.com" in url: return "x"
+        if "telegram" in url: return "telegram-web"
+        return "?"
+
+    def _ws_loop(self, c, buf):
+        sessions = {}
+        while True:
+            payload, buf = self._read_frame(c, buf)
+            msg = json.loads(payload)
+            mid, method, params = msg.get("id"), msg.get("method"), msg.get("params", {})
+            sid = msg.get("sessionId")
+            result = {}
+            if method == "Target.getTargets":
+                result = {"targetInfos": [{"targetId": "t0", "type": "page", "url": "about:blank", "browserContextId": "ctx1"}]}
+            elif method == "Target.createTarget":
+                self._tid += 1
+                tid = f"t{self._tid}"
+                self.targets[tid] = params.get("url", "")
+                self.created.append(params.get("url", ""))
+                result = {"targetId": tid}
+            elif method == "Target.attachToTarget":
+                sessions[params["targetId"]] = f"s-{params['targetId']}"
+                result = {"sessionId": sessions[params["targetId"]]}
+            elif method == "Target.closeTarget":
+                result = {"success": True}
+            elif method == "Page.enable":
+                result = {}
+            elif method == "Browser.close":
+                result = {}
+            elif method == "Runtime.evaluate":
+                tid = (sid or "").replace("s-", "")
+                url = self.targets.get(tid, "")
+                expr = params.get("expression", "")
+                if "innerText" in expr and "version" in url:
+                    val = f"Google Chrome\t159\nProfile Path\t/fixture/{self.profile_dir_name}\n"
+                else:
+                    site = self._site_of(url)
+                    sc = self.scenario(site) if callable(self.scenario) else self.scenario.get(site, -1)
+                    val = json.dumps({"s": sc, "d": "mock"})
+                result = {"result": {"type": "string", "value": val}}
+            resp = {"id": mid, "result": result}
+            if sid: resp["sessionId"] = sid
+            self._send(c, resp)
+
+# T20-T22: deep-check verdicts
+mock = MockCDP({"google": 1, "x": 0, "telegram-web": 1})
+entry = {"name": "t1", "user_data_dir": os.path.join(TMP, "udd"), "profile_dir": "Profile 1",
+         "cdp_port": mock.port, "sites": ["google", "x", "telegram-web"]}
+deep = sk.deep_check_profile("t1", prof, entry, cfg)
+dv = {d["site"]: d["verdict"] for d in deep}
+check("T20 deep google SIGNED_IN", dv["google"] == "SIGNED_IN", str(dv))
+check("T21 deep x SIGNED_OUT", dv["x"] == "SIGNED_OUT", str(dv))
+check("T22 deep telegram SIGNED_IN", dv["telegram-web"] == "SIGNED_IN", str(dv))
+
+# T23: profile window not open -> NOT_RUNNING
+mock2 = MockCDP({"google": 1}, profile_dir_name="Profile 9")
+deep = sk.deep_check_profile("t1", prof, dict(entry, cdp_port=mock2.port), cfg)
+check("T23 deep NOT_RUNNING for other profile", all(d["verdict"] == "NOT_RUNNING" for d in deep), str(deep))
+
+# T24: warmup visits sites
+w = sk.warmup_profile("t1", prof, entry, cfg, settle=0.1)
+check("T24 warmup ok + visited", w["ok"] and "google" in w["detail"], str(w))
+
+# T25: recover restores good snapshot when cookies corrupted (server session still valid)
+def google_by_cookie(site):
+    if site != "google": return 1
+    data = open(os.path.join(prof, "Cookies"), "rb").read()
+    return 1 if data.startswith(b"SQLite") else 0
+mock3 = MockCDP(google_by_cookie)
+entry3 = dict(entry, cdp_port=mock3.port, launch_cmd=["true"], account="user@example.com")
+sk.snapshot_profile("t1", prof, cfg, cfg["profiles"][0])  # good snapshot (google OK)
+with open(os.path.join(prof, "Cookies"), "wb") as f: f.write(b"STALE")
+rec = sk.recover_profile("t1", prof, entry3, cfg)
+check("T25 recover RECOVERED via snapshot", rec["outcome"] == "RECOVERED", str(rec))
+check("T26 recover restored good cookies", open(os.path.join(prof, "Cookies"), "rb").read().startswith(b"SQLite"))
+
+# T27: server-side sign-out (cookies good, server says out) -> NEEDS_MANUAL_LOGIN + login page opened
+mock4 = MockCDP({"google": 0, "x": 1, "telegram-web": 1})
+entry4 = dict(entry, cdp_port=mock4.port, launch_cmd=["true"], account="user@example.com")
+rec = sk.recover_profile("t1", prof, entry4, cfg)
+check("T27 recover NEEDS_MANUAL_LOGIN", rec["outcome"] == "NEEDS_MANUAL_LOGIN", str(rec))
+check("T28 login page opened", any("ServiceLogin" in u for u in mock4.created), str(mock4.created))
+
+
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"RESULT: {PASS} PASS, {FAIL} FAIL")
 sys.exit(0 if FAIL == 0 else 1)
