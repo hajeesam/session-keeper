@@ -1,0 +1,12 @@
+[
+  {"name": "bantaruta", "machine": "m_agq5issac5rksaetzzfkwln35a", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox/bin/instabox_api.py"},
+  {"name": "buyung", "machine": "m_agq5jf525ldrc33sxknaivcxxi", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox2/bin/instabox2_api.py"},
+  {"name": "uwahbro", "machine": "m_agq5jmqkey6mkythdlgtkploni", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox3/bin/instabox3_api.py"},
+  {"name": "abrasadea", "machine": "m_agq5jlxdk432ggs5hu2sdf4t7e", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox4/bin/instabox4_api.py"},
+  {"name": "luckngboy", "machine": "m_agq6c4lyvf3pqqoddgvupezbaq", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox5/bin/instabox5_api.py"},
+  {"name": "bexxainc", "machine": "m_agrgh354ml7xgk2fjzflp4ecsi", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox6/bin/instabox6_api.py"},
+  {"name": "pamannasi", "machine": "m_agrgh5uhzfxv5apexkq4k5nb2e", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox7/bin/instabox7_api.py"},
+  {"name": "lokwrk", "machine": "m_agrgof4phbsan6suxrqeushvsy", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox8/bin/instabox8_api.py"},
+  {"name": "punathena", "machine": "m_agrgoispquqyee4vtvlzipz4bq", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox9/bin/instabox9_api.py"},
+  {"name": "itnank", "machine": "m_agrgooks3zn3qbsompcc4cv2mm", "helper": "/home/hatch/workspace/custom-connectors/custom.instabox10/bin/instabox10_api.py"}
+]
