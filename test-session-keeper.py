@@ -378,5 +378,25 @@ test_watch_lock_single_instance()
 test_launch_env_display_fallback()
 test_profile_context_ws_closed()
 
+# T36 memory gate: low memory defers instead of opening a window
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("sk", os.path.join(os.path.dirname(os.path.abspath(__file__)), "session-keeper.py"))
+sk = _ilu.module_from_spec(_spec); _spec.loader.exec_module(sk)
+class _FakeCDP:
+    def __init__(self): self.closed = []
+    def call(self, method, params=None, session_id=None):
+        if method == "Target.getTargets":
+            return {"targetInfos": [
+                {"targetId": "b1", "type": "page", "url": "about:blank", "browserContextId": "ctxX"},
+                {"targetId": "b2", "type": "page", "url": "https://x.com/home", "browserContextId": "ctxY"}]}
+        if method == "Target.closeTarget":
+            self.closed.append(params["targetId"]); return {}
+        return {}
+fc = _FakeCDP()
+low = {"mem_available_mb_override": 800, "min_mem_mb": 1500}
+check("T36 memory gate blocks under pressure", sk.memory_gate(fc, low) is False and fc.closed == ["b1"], str(fc.closed))
+check("T37 memory gate passes when healthy", sk.memory_gate(fc, {"mem_available_mb_override": 4000}) is True)
+check("T38 open_profile_window defers under pressure", sk.open_profile_window(fc, "/p", {}, low) is None)
+
 print(f"RESULT: {PASS} PASS, {FAIL} FAIL")
 sys.exit(0 if FAIL == 0 else 1)

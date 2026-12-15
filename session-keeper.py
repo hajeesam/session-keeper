@@ -863,6 +863,50 @@ def _parse_iso(ts):
         return None
 
 
+def mem_available_mb(cfg=None):
+    if cfg and cfg.get("mem_available_mb_override") is not None:
+        return cfg["mem_available_mb_override"]
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return 99999
+
+
+def close_idle_pages(cdp, keep_ctx=None):
+    """Close about:blank pages in contexts other than keep_ctx.
+
+    Idle blank pages still hold renderers; under memory pressure they
+    are the cheapest thing to shed before opening another profile.
+    Returns how many pages were closed."""
+    closed = 0
+    try:
+        r = cdp.call("Target.getTargets")
+    except Exception:
+        return 0
+    for t in r.get("targetInfos", []):
+        if t.get("type") == "page" and (t.get("url") or "") in ("about:blank", "") \
+                and t.get("browserContextId") != keep_ctx:
+            if _cdp_close_target(cdp, t["targetId"]):
+                closed += 1
+    return closed
+
+
+def memory_gate(cdp, cfg, keep_ctx=None):
+    """True when memory allows opening another profile window.
+
+    Below the threshold, shed idle blank pages first; if still low,
+    the caller defers this profile instead of pushing Chrome into
+    the pressure that kills it every few minutes."""
+    threshold = cfg.get("min_mem_mb", 1500)
+    if mem_available_mb(cfg) >= threshold:
+        return True
+    close_idle_pages(cdp, keep_ctx=keep_ctx)
+    return mem_available_mb(cfg) >= threshold
+
+
 def update_ledger(cfg, profile_name, deep_results, now=None):
     """Fold deep verdicts into the session ledger; annotate AT_RISK.
 
@@ -925,6 +969,8 @@ def open_profile_window(cdp, path, entry, cfg, wait_s=25):
     second profile in the same user-data-dir needs its own window before
     deep checks can see it (the luckngboy Profile 1 blind spot).
     """
+    if not memory_gate(cdp, cfg):
+        return None  # caller defers; opening now risks killing Chrome
     base = os.path.basename(path.rstrip("/"))
     num = "".join(ch for ch in base if ch.isdigit())
     template = entry.get("profile_launch_cmd")
@@ -980,6 +1026,10 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=Tr
     candidate_ports = [port] + [p for p in discovered if p != port]
     last_err = ""
     opened_window = False
+    if launch and cdp is not None and not memory_gate(cdp, cfg):
+        return [{"site": s["name"], "verdict": "DEFERRED_LOW_MEM",
+                 "detail": f"MemAvailable {mem_available_mb(cfg)}MB < {cfg.get('min_mem_mb', 1500)}MB; deferred to next cycle",
+                 "ip": egress_ip(cfg)} for s in entry.get("sites", [])]
     for cand in candidate_ports:
         try:
             trial = CDPClient(cand)
