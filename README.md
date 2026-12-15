@@ -124,6 +124,18 @@ docs/assets/hero.svg
 
 ## Changelog
 
+### v1.2.2 — crash-proof watch, DISPLAY fallback, single-instance lock
+
+Production watch crashed three times in one run when the browser died
+mid-check (`CDPError: ws closed` at an unguarded `Target.getTargets`).
+All CDP calls on the deep-check path now degrade to
+relaunch/NOT_RUNNING instead of killing the watch. Browser launches
+fall back to `DISPLAY=:1` when cron provides none (configurable via
+`display`), and watch takes a single-instance flock so overlapping
+runs cannot close the browser under each other. The egress-IP probe
+validates IP shape so error pages cannot pose as addresses. 35/35
+tests pass.
+
 ### v1.2.1 — CDP timeout bound + context cache
 
 `CDPClient.call` could hang indefinitely waiting on a `Runtime.evaluate`

@@ -339,5 +339,44 @@ test_ensure_browser_launch_failure()
 test_verdict_rank_at_risk()
 
 
+# --- v1.2.2: watch lock + DISPLAY fallback + ws-closed degradation ---------------
+def test_watch_lock_single_instance():
+    cfg = {"backup_dir": tempfile.mkdtemp()}
+    first = sk.acquire_watch_lock(cfg)
+    assert first is not None
+    second = sk.acquire_watch_lock(cfg)
+    assert second is None, "second lock must be refused"
+    first.close()
+    third = sk.acquire_watch_lock(cfg)
+    assert third is not None
+    third.close()
+    check("T33 watch lock single-instance", True)
+
+def test_launch_env_display_fallback():
+    cfg = {}
+    old = os.environ.pop("DISPLAY", None)
+    try:
+        env = sk.launch_env(cfg)
+        if os.path.exists("/tmp/.X11-unix/X1"):
+            assert env.get("DISPLAY") == ":1", env.get("DISPLAY")
+        env2 = sk.launch_env({"display": ""})
+        assert "DISPLAY" not in env2
+    finally:
+        if old is not None:
+            os.environ["DISPLAY"] = old
+    check("T34 launch_env DISPLAY fallback", True)
+
+def test_profile_context_ws_closed():
+    class DeadCDP:
+        port = 1
+        def call(self, *a, **k):
+            raise sk.CDPError("ws closed")
+    assert sk._cdp_profile_context(DeadCDP(), "/x/Profile 1") is None
+    check("T35 profile context degrades on ws closed", True)
+
+test_watch_lock_single_instance()
+test_launch_env_display_fallback()
+test_profile_context_ws_closed()
+
 print(f"RESULT: {PASS} PASS, {FAIL} FAIL")
 sys.exit(0 if FAIL == 0 else 1)

@@ -583,7 +583,10 @@ def _cdp_open(cdp, url, context_id=None):
 
 
 def _cdp_open_via_reuse(cdp, url, context_id):
-    r = cdp.call("Target.getTargets")
+    try:
+        r = cdp.call("Target.getTargets")
+    except Exception:
+        return None
     pages = [t for t in r.get("targetInfos", [])
              if t.get("browserContextId") == context_id and t.get("type") == "page"]
     if not pages:
@@ -629,7 +632,15 @@ _CTX_PROFILE_CACHE = {}
 
 def _cdp_profile_context(cdp, profile_path):
     """Map browser contexts to profile dirs via chrome://version; return context id for profile_path."""
-    r = cdp.call("Target.getTargets")
+    try:
+        r = cdp.call("Target.getTargets")
+    except Exception:
+        # Browser died or the WS dropped mid-check (VM replacement, Chrome
+        # restart, another watch closing the browser). Degrade to "context
+        # unavailable" so callers fall through to relaunch/NOT_RUNNING
+        # instead of crashing the whole watch. (Maintenance patch 2026-12-15:
+        # three watch crashes with CDPError "ws closed" at this line.)
+        return None
     contexts = []
     for t in r.get("targetInfos", []):
         ctx = t.get("browserContextId")
@@ -740,6 +751,22 @@ def discover_cdp_ports(entry):
     return exact + others
 
 
+def launch_env(cfg):
+    """Environment for browser launches.
+
+    Cron environments have no DISPLAY, so headed Chrome fails with
+    "Missing X server" after a VM replacement even though Xvnc is up.
+    Fall back to the local X server when DISPLAY is unset (cfg.display
+    overrides; set cfg.display="" to disable the fallback).
+    """
+    env = dict(os.environ)
+    if not env.get("DISPLAY"):
+        disp = cfg.get("display", ":1")
+        if disp and os.path.exists("/tmp/.X11-unix/X" + disp.lstrip(":")):
+            env["DISPLAY"] = disp
+    return env
+
+
 def ensure_browser(entry, cfg, wait_s=35):
     """Return (CDPClient|None, launched_bool, error_str).
 
@@ -769,9 +796,9 @@ def ensure_browser(entry, cfg, wait_s=35):
     try:
         with open(log_path, "ab") as lf:
             if isinstance(cmd, list):
-                subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True)
+                subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True, env=launch_env(cfg))
             else:
-                subprocess.Popen(cmd, shell=True, stdout=lf, stderr=lf, start_new_session=True)
+                subprocess.Popen(cmd, shell=True, stdout=lf, stderr=lf, start_new_session=True, env=launch_env(cfg))
     except Exception as e:
         return None, False, f"launch_cmd failed: {e}"
     deadline = time.time() + wait_s
@@ -798,9 +825,12 @@ def _probe_egress_ip(cdp, ctx, cfg):
             time.sleep(0.5)
         if val:
             try:
-                return json.loads(val).get("ip") or val.strip()[:45]
+                cand = json.loads(val).get("ip") or val.strip()
             except Exception:
-                return val.strip()[:45]
+                cand = val.strip()
+            # Error pages ("This page isn't working") must not pose as IPs.
+            if re.fullmatch(r"[0-9a-fA-F:.]{3,45}", cand or ""):
+                return cand
     except Exception:
         pass
     finally:
@@ -914,9 +944,9 @@ def open_profile_window(cdp, path, entry, cfg, wait_s=25):
     try:
         with open(log_path, "ab") as lf:
             if isinstance(cmd, list):
-                subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True)
+                subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True, env=launch_env(cfg))
             else:
-                subprocess.Popen(cmd, shell=True, stdout=lf, stderr=lf, start_new_session=True)
+                subprocess.Popen(cmd, shell=True, stdout=lf, stderr=lf, start_new_session=True, env=launch_env(cfg))
     except Exception:
         return None
     deadline = time.time() + wait_s
@@ -1260,7 +1290,28 @@ def cmd_safe_restart(cfg, args):
     return 0
 
 
+def acquire_watch_lock(cfg):
+    """Single-instance lock for watch: overlapping runs must not close the
+    browser under each other. Returns the lock file object, or None when
+    another watch already holds it."""
+    os.makedirs(cfg["backup_dir"], exist_ok=True)
+    lf = open(os.path.join(cfg["backup_dir"], "watch.lock"), "w")
+    try:
+        import fcntl
+        fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except Exception:
+        lf.close()
+        return None
+    lf.write(str(os.getpid()))
+    lf.flush()
+    return lf
+
+
 def cmd_watch(cfg, args):
+    lock = acquire_watch_lock(cfg)
+    if lock is None:
+        print("watch: another watch instance holds the lock; skipping this run")
+        return 0
     state_file = os.path.join(cfg["backup_dir"], "watch-state.json")
     os.makedirs(cfg["backup_dir"], exist_ok=True)
     prev = {}
