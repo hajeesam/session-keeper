@@ -124,6 +124,15 @@ docs/assets/hero.svg
 
 ## Changelog
 
+### v1.2.1 — CDP timeout bound + context cache
+
+`CDPClient.call` could hang indefinitely waiting on a `Runtime.evaluate`
+response; socket timeouts now surface as a bounded `CDPError`. Browser
+context → profile mappings are cached per port, so watch cycles stop
+rescanning every open profile context for every profile (minutes →
+seconds per profile once the cache is warm). Found and patched during
+the first production watch cycle; 32/32 tests pass.
+
 ### v1.2.0 — deep checks that actually run, AT_RISK early warning
 
 Field failure that drove this release: Google cancelled migrated box

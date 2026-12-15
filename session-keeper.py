@@ -529,7 +529,10 @@ class CDPClient:
         self._send_frame(json.dumps(msg).encode())
         deadline = time.time() + self.timeout
         while time.time() < deadline:
-            raw = self._recv_msg()
+            try:
+                raw = self._recv_msg()
+            except (TimeoutError, _sock.timeout):
+                raise CDPError(f"{method}: timeout")
             try:
                 obj = json.loads(raw)
             except Exception:
@@ -616,6 +619,14 @@ def _cdp_close_target(cdp, tid):
         pass
 
 
+# (port, browserContextId) -> profile dir basename, learned via
+# chrome://version. Contexts are stable for a browser session, so caching
+# avoids rescanning every context (a borrowed-page navigation plus poll
+# each) for every profile — the rescan made watch take minutes per profile
+# once several profile windows were open.
+_CTX_PROFILE_CACHE = {}
+
+
 def _cdp_profile_context(cdp, profile_path):
     """Map browser contexts to profile dirs via chrome://version; return context id for profile_path."""
     r = cdp.call("Target.getTargets")
@@ -626,6 +637,11 @@ def _cdp_profile_context(cdp, profile_path):
             contexts.append(ctx)
     want = os.path.basename(profile_path.rstrip("/"))
     for ctx in contexts:
+        if _CTX_PROFILE_CACHE.get((cdp.port, ctx)) == want:
+            return ctx
+    for ctx in contexts:
+        if (cdp.port, ctx) in _CTX_PROFILE_CACHE:
+            continue  # known to be a different profile
         tid = sid = None
         try:
             tid, sid = _cdp_open(cdp, "chrome://version", ctx)
@@ -640,8 +656,10 @@ def _cdp_profile_context(cdp, profile_path):
                 if value:
                     break
                 time.sleep(0.5)
-            if value and os.path.basename(value.rstrip("/")) == want:
-                return ctx
+            if value:
+                _CTX_PROFILE_CACHE[(cdp.port, ctx)] = os.path.basename(value.rstrip("/"))
+                if _CTX_PROFILE_CACHE[(cdp.port, ctx)] == want:
+                    return ctx
         except Exception:
             pass
         finally:
