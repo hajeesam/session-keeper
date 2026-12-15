@@ -40,12 +40,27 @@ rc, out, status = de.detached_run(FakeBox(start_ok=False), "check", timeout_s=5,
 check("T3 start failure classified", status == "start-failed", status)
 
 # run_box flags via fake transport
-common.detached_run = lambda fn, cmd, timeout_s=600, poll_s=15: (0, "google SIGNED_OUT\nAT_RISK: ip changed\nALERT y", "done")
+common.detached_run = lambda fn, cmd, timeout_s=600, poll_s=15, resume_fn=None: (0, "google SIGNED_OUT\nAT_RISK: ip changed\nALERT y", "done")
 os.environ["K1"] = "secret"
 rec = common.run_box({"name": "b1", "machine": "m1", "key_env": "K1"})
 check("T4 run_box flags", rec["signed_out"] and rec["at_risk"] and rec["alert"] and rec["status"] == "done", str(rec))
 rec = common.run_box({"name": "b2", "machine": "m2", "key_env": "MISSING"})
 check("T5 run_box no-key", rec["status"] == "no-key", str(rec))
+
+# T6 suspended box: start fails, resume succeeds, retry starts
+class SuspendedBox(FakeBox):
+    def __init__(self):
+        super().__init__(polls_until_done=2)
+        self.resumed = False
+    def __call__(self, cmd):
+        if "nohup" in cmd and not self.resumed:
+            return 409, ""
+        return super().__call__(cmd)
+sb = SuspendedBox()
+rc, out, status = de.detached_run(sb, "check", timeout_s=60, poll_s=0, run_id="t6",
+                                  sleep=lambda s: None,
+                                  resume_fn=lambda: setattr(sb, "resumed", True) or True)
+check("T6 resume-before-exec recovers suspended box", status == "done" and sb.resumed, status)
 
 print(f"RESULT: {PASS} PASS, {FAIL} FAIL")
 sys.exit(0 if FAIL == 0 else 1)

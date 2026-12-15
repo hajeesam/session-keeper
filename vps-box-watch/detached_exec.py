@@ -53,7 +53,37 @@ def helper_exec_fn(helper_path, machine, timeout=90):
     return _exec
 
 
-def detached_run(exec_fn, cmd, timeout_s=600, poll_s=15, run_id=None, sleep=time.sleep):
+def api_resume_fn(machine, key, timeout=60):
+    def _resume():
+        body = json.dumps({}).encode()
+        req = urllib.request.Request(
+            f"{API}/v1/machines/{machine}/resume", data=body, method="POST",
+            headers={"X-API-Key": key, "Content-Type": "application/json",
+                     "Idempotency-Key": f"resume-{machine}-{int(time.time())}"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status in (200, 201, 202, 409)
+        except urllib.error.HTTPError as e:
+            return e.code in (200, 201, 202, 409)
+        except Exception:
+            return False
+    return _resume
+
+
+def helper_resume_fn(helper_path, machine, timeout=90):
+    def _resume():
+        try:
+            r = subprocess.run(
+                ["python3", helper_path, "POST", f"/v1/machines/{machine}/resume",
+                 "--body", "{}", "--timeout", str(timeout)],
+                capture_output=True, text=True, timeout=timeout + 30)
+            return r.returncode == 0
+        except Exception:
+            return False
+    return _resume
+
+
+def detached_run(exec_fn, cmd, timeout_s=600, poll_s=15, run_id=None, sleep=time.sleep, resume_fn=None):
     """Run `cmd` detached on the box; poll its result file.
 
     Returns (exit_code_or_None, output_tail, status) where status is
@@ -73,6 +103,13 @@ def detached_run(exec_fn, cmd, timeout_s=600, poll_s=15, run_id=None, sleep=time
             started = True
             break
         sleep(10)
+    if not started and resume_fn is not None:
+        # A suspended box fails exec start permanently; resume it and
+        # retry once. Resume is idempotent-keyed server-side.
+        if resume_fn():
+            sleep(25)
+            status, out = exec_fn(start_cmd)
+            started = f"STARTED-{run_id}" in (out or "")
     if not started:
         return None, "", "start-failed"
     deadline = time.time() + timeout_s

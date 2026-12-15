@@ -1,7 +1,7 @@
 """Shared box-watch cycle: detached deep-check + ledger per box."""
 import json, os, time
 
-from detached_exec import api_exec_fn, helper_exec_fn, detached_run
+from detached_exec import api_exec_fn, helper_exec_fn, api_resume_fn, helper_resume_fn, detached_run
 
 CHECK_CMD = ("cd /data/home/session-keeper && timeout 420 python3 session-keeper.py "
              "--config box.json watch --once; echo ---LEDGER---; "
@@ -17,13 +17,23 @@ def exec_fn_for(box):
     return api_exec_fn(box["machine"], key)
 
 
+def resume_fn_for(box):
+    if box.get("helper"):
+        return helper_resume_fn(box["helper"], box["machine"])
+    key = os.environ.get(box.get("key_env", ""), "")
+    if not key:
+        return None
+    return api_resume_fn(box["machine"], key)
+
+
 def run_box(box, timeout_s=600, poll_s=15):
     rec = {"box": box["name"], "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     fn = exec_fn_for(box)
     if fn is None:
         rec["status"] = "no-key"
         return rec
-    rc, out, status = detached_run(fn, CHECK_CMD, timeout_s=timeout_s, poll_s=poll_s)
+    rc, out, status = detached_run(fn, CHECK_CMD, timeout_s=timeout_s, poll_s=poll_s,
+                                   resume_fn=resume_fn_for(box))
     rec["status"] = status
     rec["exit_code"] = rc
     rec["alert"] = "ALERT" in out
