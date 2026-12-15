@@ -979,6 +979,7 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=Tr
         discovered = [p for p in discovered if _port_matches_entry(p, entry)]
     candidate_ports = [port] + [p for p in discovered if p != port]
     last_err = ""
+    opened_window = False
     for cand in candidate_ports:
         try:
             trial = CDPClient(cand)
@@ -988,6 +989,7 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=Tr
         trial_ctx = _cdp_profile_context(trial, path)
         if trial_ctx is None and launch:
             trial_ctx = open_profile_window(trial, path, entry, cfg, wait_s=15)
+            opened_window = trial_ctx is not None
         if trial_ctx is not None:
             cdp, ctx = trial, trial_ctx
             break
@@ -996,7 +998,10 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=Tr
         cdp, launched, err = ensure_browser(entry, cfg)
         if cdp is None:
             return [{"site": s, "verdict": "NOT_RUNNING", "detail": err} for s in sites]
-        ctx = _cdp_profile_context(cdp, path) or open_profile_window(cdp, path, entry, cfg)
+        ctx = _cdp_profile_context(cdp, path)
+        if ctx is None:
+            ctx = open_profile_window(cdp, path, entry, cfg)
+            opened_window = ctx is not None
     if cdp is None:
         return [{"site": s, "verdict": "NOT_RUNNING", "detail": f"CDP unreachable: {last_err}"} for s in sites]
     try:
@@ -1034,6 +1039,19 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=Tr
                 if tid:
                     _cdp_close_target(cdp, tid)
             out.append({"site": sname, "verdict": verdict, "detail": detail, "ip": egress_ip})
+        # Window hygiene: a profile window opened only for this check
+        # keeps its renderers alive afterwards; under memory pressure
+        # that accumulation helps kill Chrome. Close it again (closing
+        # the last page closes the window). Windows the user already
+        # had open are never touched.
+        if opened_window and cfg.get("close_opened_windows", True):
+            try:
+                r = cdp.call("Target.getTargets")
+                for t in r.get("targetInfos", []):
+                    if t.get("browserContextId") == ctx and t.get("type") == "page":
+                        _cdp_close_target(cdp, t["targetId"])
+            except Exception:
+                pass
         return update_ledger(cfg, name, out)
     finally:
         if launched and entry.get("deep_close_after", True):
