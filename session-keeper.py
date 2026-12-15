@@ -1397,7 +1397,25 @@ def cmd_watch(cfg, args):
         # boxes where no window was open (the old NOT_RUNNING blind spot).
         deep_map = {}
         deep_fail = {}
-        for n, p, e in discover_profiles(cfg):
+        # Profile rotation under memory pressure: deep-checking every
+        # profile each cycle churns renderers; on a memory-tight host
+        # that churn helps kill Chrome. When MemAvailable is below the
+        # gate threshold, deep-check only a rotating slice per cycle
+        # (cfg profiles_per_cycle_lowmem, default 3); the rest keep
+        # their cookie verdict and are checked next cycle. Rotation
+        # offset persists in watch-state so coverage stays even.
+        cdp_profiles = [(n, p, e) for n, p, e in discover_profiles(cfg) if e.get("cdp_port")]
+        lowmem = mem_available_mb(cfg) < cfg.get("min_mem_mb", 1500)
+        if lowmem and len(cdp_profiles) > cfg.get("profiles_per_cycle_lowmem", 3):
+            per = cfg.get("profiles_per_cycle_lowmem", 3)
+            offset = int(prev.get("_rotation_offset", 0)) % len(cdp_profiles)
+            ordered = cdp_profiles[offset:] + cdp_profiles[:offset]
+            cdp_profiles = ordered[:per]
+            prev["_rotation_offset"] = (offset + per) % len(ordered)
+            _rotation_next = prev["_rotation_offset"]
+            print(f"watch: low memory ({mem_available_mb(cfg)}MB); deep-checking rotating slice "
+                  f"{[n for n, _, _ in cdp_profiles]} of {len(ordered)} profiles")
+        for n, p, e in cdp_profiles:
             if e.get("cdp_port"):
                 for d in deep_check_profile(n, p, e, cfg, launch=cfg.get("watch_launch", True)):
                     key = f"{n}|{d['site']}"
@@ -1406,6 +1424,8 @@ def cmd_watch(cfg, args):
                     else:
                         deep_fail[key] = d
         cur = {}
+        if "_rotation_offset" in prev:
+            cur["_rotation_offset"] = prev["_rotation_offset"]
         alerts = []
         for r in results:
             for s in r["sites"]:
