@@ -288,5 +288,56 @@ check("T28 login page opened", any("ServiceLogin" in u for u in mock4.created), 
 
 
 shutil.rmtree(TMP, ignore_errors=True)
+
+# --- v1.2.0: ledger, AT_RISK, launch -------------------------------------------------
+def test_ledger_at_risk_and_death():
+    cfg = {"backup_dir": tempfile.mkdtemp(), "risk_age_h": {"google": 20}}
+    t0 = sk.datetime(2026, 12, 14, 12, 30, tzinfo=sk.timezone.utc)
+    d = sk.update_ledger(cfg, "pamannasi", [{"site": "google", "verdict": "SIGNED_IN", "detail": "mail inbox", "ip": "1.2.3.4"}], now=t0)
+    assert "risk" not in d[0], d
+    # 26h later, IP changed -> AT_RISK (the pamannasi pattern)
+    t1 = t0 + sk.timedelta(hours=26)
+    d = sk.update_ledger(cfg, "pamannasi", [{"site": "google", "verdict": "SIGNED_IN", "detail": "mail inbox", "ip": "5.6.7.8"}], now=t1)
+    assert d[0].get("risk") == "AT_RISK", d
+    assert "egress IP changed" in d[0]["detail"] and "session age 26h" in d[0]["detail"], d
+    # death recorded with age + ip_changed
+    t2 = t1 + sk.timedelta(hours=2)
+    sk.update_ledger(cfg, "pamannasi", [{"site": "google", "verdict": "SIGNED_OUT", "detail": "signin page", "ip": "5.6.7.8"}], now=t2)
+    led = sk.load_ledger(cfg)["pamannasi|google"]
+    assert led["deaths"][-1]["age_h"] == 28.0 and led["deaths"][-1]["ip_changed"] is True, led
+    assert led["signed_in_since"] is None
+    # fresh sign-in resets clock + login_ip
+    d = sk.update_ledger(cfg, "pamannasi", [{"site": "google", "verdict": "SIGNED_IN", "detail": "mail inbox", "ip": "5.6.7.8"}], now=t2)
+    assert "risk" not in d[0], d
+    check("T29 ledger at-risk/death", True)
+
+def test_ledger_age_only_risk():
+    cfg = {"backup_dir": tempfile.mkdtemp(), "risk_age_h": {"google": 20}}
+    t0 = sk.datetime(2026, 12, 14, 0, 0, tzinfo=sk.timezone.utc)
+    sk.update_ledger(cfg, "p", [{"site": "google", "verdict": "SIGNED_IN", "detail": "", "ip": "1.1.1.1"}], now=t0)
+    d = sk.update_ledger(cfg, "p", [{"site": "google", "verdict": "SIGNED_IN", "detail": "", "ip": "1.1.1.1"}], now=t0 + sk.timedelta(hours=21))
+    assert d[0].get("risk") == "AT_RISK" and "IP changed" not in d[0]["detail"], d
+    check("T30 ledger age-only risk", True)
+
+def test_ensure_browser_launch_failure():
+    cfg = {"backup_dir": tempfile.mkdtemp()}
+    entry = {"cdp_port": 59999, "launch_cmd": "true", "user_data_dir": "/nonexistent-sk-test", "profile_dir": "Profile 99"}  # exits instantly, CDP never comes up
+    cdp, launched, err = sk.ensure_browser(entry, cfg, wait_s=3)
+    assert cdp is None and launched is True and "still unreachable" in err, (cdp, launched, err)
+    entry2 = {"cdp_port": 59998, "user_data_dir": "/nonexistent-sk-test", "profile_dir": "Profile 99"}
+    cdp, launched, err = sk.ensure_browser(entry2, cfg, wait_s=1)
+    assert cdp is None and launched is False and "no launch_cmd" in err, (cdp, launched, err)
+    check("T31 ensure_browser launch failure", True)
+
+def test_verdict_rank_at_risk():
+    assert sk.verdict_rank("OK") > sk.verdict_rank("AT_RISK") > sk.verdict_rank("LOGGED_OUT")
+    check("T32 verdict rank at-risk", True)
+
+test_ledger_at_risk_and_death()
+test_ledger_age_only_risk()
+test_ensure_browser_launch_failure()
+test_verdict_rank_at_risk()
+
+
 print(f"RESULT: {PASS} PASS, {FAIL} FAIL")
 sys.exit(0 if FAIL == 0 else 1)

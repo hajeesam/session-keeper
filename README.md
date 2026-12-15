@@ -124,6 +124,42 @@ docs/assets/hero.svg
 
 ## Changelog
 
+### v1.2.0 — deep checks that actually run, AT_RISK early warning
+
+Field failure that drove this release: Google cancelled migrated box
+sessions server-side ~26 h after a verified relogin, while cookie checks
+kept reporting OK. Root causes found in v1.1.0's deep check:
+
+- It only ran when a profile window was already open (`NOT_RUNNING`
+  otherwise) — on idle boxes it silently never ran.
+- It probed only the configured CDP port; boxes run Chromium on their own
+  port (e.g. 9227) and several instances at once.
+- Secondary regular-profile contexts reject `Target.createTarget` with a
+  `browserContextId`, so second profiles were unreachable.
+
+v1.2.0 fixes all three and adds a session ledger:
+
+- **Launch + discovery**: missing browsers are started via `launch_cmd`;
+  running instances are discovered from the process table (all ports,
+  filtered by user-data-dir tree); missing profile windows are opened.
+- **Context fallback**: when `createTarget` rejects a secondary profile
+  context, an existing page in that context is borrowed, navigated, and
+  restored to its original URL afterwards.
+- **Session ledger** (`ledger` command): per profile/site sign-in time,
+  login egress IP, current IP, and a death log (age + whether the IP had
+  changed). Verdicts gain **AT_RISK** — still signed in, but the egress IP
+  changed since sign-in or the session passed its risk-age threshold
+  (`risk_age_h`, default google 20 h) — so a relogin can be planned
+  before a job fails silently. A server-cancelled session still needs
+  the owner's password; AT_RISK never promises otherwise.
+- **Watch**: deep checks run for every CDP profile every cycle; AT_RISK
+  transitions alert once; a deep check that cannot run alerts after two
+  consecutive failures instead of passing silently.
+
+Verified live: VM profile and two cloud boxes (multi-instance, multi-
+profile) return real server-side verdicts with egress IPs recorded;
+32/32 tests pass.
+
 ### v1.1.0 — server-side truth + recovery ladder
 - `deep-check`: CDP background-tab probes (Google/X/Telegram) mapped to the right profile via `chrome://version`; catches server-side sign-outs cookie checks miss.
 - `warmup`: triggers cookie rotation while Chrome lives; snapshot-after-warmup captures fresh cookies (kills the stale-cookie sign-out).

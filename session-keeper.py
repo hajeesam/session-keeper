@@ -58,7 +58,7 @@ snapshot/check every subdir that contains a Cookies DB.
 
 Exit codes: 0 ok, 1 a session is logged out / action failed, 2 usage/config error.
 """
-import argparse, hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, time
 from datetime import datetime, timezone, timedelta
 
 CHROME_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
@@ -246,7 +246,7 @@ def check_profile(name, path, entry, cfg):
 
 
 def verdict_rank(v):
-    return {"OK": 3, "EXPIRING": 2, "NO_DB": 1, "LOGGED_OUT": 0, "ERROR": 0}.get(v, 0)
+    return {"OK": 4, "AT_RISK": 3, "EXPIRING": 2, "NO_DB": 1, "LOGGED_OUT": 0, "ERROR": 0}.get(v, 0)
 
 
 def sha256_file(p):
@@ -559,12 +559,61 @@ def _cdp_open(cdp, url, context_id=None):
     params = {"url": url, "background": True}
     if context_id:
         params["browserContextId"] = context_id
-    r = cdp.call("Target.createTarget", params)
-    tid = r["targetId"]
+    try:
+        r = cdp.call("Target.createTarget", params)
+        tid = r["targetId"]
+    except Exception:
+        if not context_id:
+            raise
+        # Secondary regular-profile contexts reject createTarget with
+        # browserContextId ("Failed to find browser context"), and
+        # window.open from a background page is popup-blocked. Fall back:
+        # borrow an existing page in that context, navigate it, and
+        # restore its original URL on close.
+        tid = _cdp_open_via_reuse(cdp, url, context_id)
+        if tid is None:
+            raise
     att = cdp.call("Target.attachToTarget", {"targetId": tid, "flatten": True})
     sid = att["sessionId"]
     cdp.call("Page.enable", {}, sid)
     return tid, sid
+
+
+def _cdp_open_via_reuse(cdp, url, context_id):
+    r = cdp.call("Target.getTargets")
+    pages = [t for t in r.get("targetInfos", [])
+             if t.get("browserContextId") == context_id and t.get("type") == "page"]
+    if not pages:
+        return None
+    # Prefer a disposable page (blank/newtab); otherwise borrow the first
+    # page and restore it afterwards.
+    pages.sort(key=lambda t: 0 if t.get("url", "") in ("about:blank", "chrome://newtab/", "") else 1)
+    host = pages[0]["targetId"]
+    att = cdp.call("Target.attachToTarget", {"targetId": host, "flatten": True})
+    sid = att["sessionId"]
+    cdp.call("Page.enable", {}, sid)
+    original = _cdp_evaluate(cdp, sid, "location.href") or pages[0].get("url", "about:blank")
+    if not hasattr(cdp, "_reuse"):
+        cdp._reuse = {}
+    cdp._reuse[host] = (sid, original)
+    cdp.call("Page.navigate", {"url": url}, sid)
+    return host
+
+
+def _cdp_close_target(cdp, tid):
+    """Close a target opened via _cdp_open; borrowed pages are restored."""
+    reuse = getattr(cdp, "_reuse", {})
+    if tid in reuse:
+        sid, original = reuse.pop(tid)
+        try:
+            cdp.call("Page.navigate", {"url": original}, sid)
+        except Exception:
+            pass
+        return
+    try:
+        cdp.call("Target.closeTarget", {"targetId": tid})
+    except Exception:
+        pass
 
 
 def _cdp_profile_context(cdp, profile_path):
@@ -597,28 +646,315 @@ def _cdp_profile_context(cdp, profile_path):
             pass
         finally:
             if tid:
-                try:
-                    cdp.call("Target.closeTarget", {"targetId": tid})
-                except Exception:
-                    pass
+                _cdp_close_target(cdp, tid)
     return None
 
 
-def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25):
-    """Server-side session verdicts via CDP. Verdicts: SIGNED_IN / SIGNED_OUT / NOT_RUNNING / ERROR."""
+def discover_cdp_port(entry):
+    """Find the CDP port of an already-running Chrome/Chromium for this entry.
+
+    Boxes launch Chromium with their own --remote-debugging-port (e.g. 9227)
+    that may differ from config; probing only the configured port made deep
+    checks silently NOT_RUNNING forever. Parse the process table instead.
+    """
+    want_dir = expand(entry.get("user_data_dir", "")) if entry.get("user_data_dir") else ""
+    want_profile = entry.get("profile_dir", "")
+    try:
+        out = subprocess.run(["pgrep", "-af", "chrom"], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return None
+    exact = [pt for pt in discover_cdp_ports(entry) if _port_matches_entry(pt, entry)]
+    if exact:
+        return exact[0]
+    ports = discover_cdp_ports(entry)
+    want_dir = entry.get("user_data_dir"); want_profile = entry.get("profile_dir")
+    if not want_dir and not want_profile and len(ports) == 1:
+        return ports[0]
+    return None
+
+
+def _port_matches_entry(port, entry):
+    want_dir = expand(entry.get("user_data_dir", "")) if entry.get("user_data_dir") else ""
+    want_profile = entry.get("profile_dir", "")
+    try:
+        out = subprocess.run(["pgrep", "-af", "chrom"], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+    for line in out.splitlines():
+        if f"--remote-debugging-port={port}" in line and "crashpad" not in line:
+            if want_dir:
+                return want_dir in line
+            if want_profile:
+                return f"--profile-directory={want_profile}" in line
+    return False
+
+
+def discover_cdp_ports(entry):
+    """All CDP ports of running Chrome/Chromium instances, best match first.
+
+    A box may run several instances (main + per-profile telegram instances)
+    on different ports; the profile we want may live in any of them.
+    """
+    want_dir = expand(entry.get("user_data_dir", "")) if entry.get("user_data_dir") else ""
+    want_profile = entry.get("profile_dir", "")
+    try:
+        out = subprocess.run(["pgrep", "-af", "chrom"], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return []
+    exact, others = [], []
+    for line in out.splitlines():
+        m = re.search(r"--remote-debugging-port=(\d+)", line)
+        if not m or "crashpad" in line:
+            continue
+        port = int(m.group(1))
+        dm = re.search(r"--user-data-dir=(\S+)", line)
+        if dm and want_dir:
+            inst_dir = dm.group(1).rstrip("/")
+            # Skip instances rooted in a different user-data-dir tree
+            # (e.g. per-profile telegram instances when checking main).
+            if inst_dir != want_dir and not inst_dir.startswith(want_dir + "/"):
+                continue
+        if (want_dir and want_dir in line) or (want_profile and f"--profile-directory={want_profile}" in line):
+            if port not in exact:
+                exact.append(port)
+        elif port not in others:
+            others.append(port)
+    return exact + others
+
+
+def ensure_browser(entry, cfg, wait_s=35):
+    """Return (CDPClient|None, launched_bool, error_str).
+
+    v1.2.0: when CDP is unreachable and the entry has launch_cmd, start the
+    browser ourselves. The old behavior (NOT_RUNNING whenever no window was
+    open) meant deep checks silently never ran on idle boxes — cookie checks
+    reported OK while Google had already cancelled the session server-side.
+    """
+    port = entry.get("cdp_port")
+    if not port:
+        return None, False, "no cdp_port in config"
+    try:
+        return CDPClient(port), False, ""
+    except Exception as e:
+        first_err = str(e)
+    discovered = discover_cdp_port(entry)
+    if discovered and discovered != port:
+        try:
+            return CDPClient(discovered), False, ""
+        except Exception:
+            pass
+    cmd = entry.get("launch_cmd")
+    if not cmd:
+        return None, False, f"CDP unreachable: {first_err} (no launch_cmd)"
+    log_path = os.path.join(cfg["backup_dir"], "browser-launch.log")
+    os.makedirs(cfg["backup_dir"], exist_ok=True)
+    try:
+        with open(log_path, "ab") as lf:
+            if isinstance(cmd, list):
+                subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True)
+            else:
+                subprocess.Popen(cmd, shell=True, stdout=lf, stderr=lf, start_new_session=True)
+    except Exception as e:
+        return None, False, f"launch_cmd failed: {e}"
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        time.sleep(1.5)
+        try:
+            return CDPClient(port), True, ""
+        except Exception:
+            continue
+    return None, True, f"browser launched but CDP :{port} still unreachable after {wait_s}s"
+
+
+def _probe_egress_ip(cdp, ctx, cfg):
+    """Public egress IP as the browser sees it (session-risk signal)."""
+    url = cfg.get("ip_url", "https://api.ipify.org?format=json")
+    tid = sid = None
+    try:
+        tid, sid = _cdp_open(cdp, url, ctx)
+        val = None
+        for _ in range(16):
+            val = _cdp_evaluate(cdp, sid, "document.body ? document.body.innerText : ''")
+            if val and val.strip():
+                break
+            time.sleep(0.5)
+        if val:
+            try:
+                return json.loads(val).get("ip") or val.strip()[:45]
+            except Exception:
+                return val.strip()[:45]
+    except Exception:
+        pass
+    finally:
+        if tid:
+            _cdp_close_target(cdp, tid)
+    return None
+
+
+def ledger_path(cfg):
+    return os.path.join(cfg["backup_dir"], "ledger.json")
+
+
+def load_ledger(cfg):
+    try:
+        return json.load(open(ledger_path(cfg)))
+    except Exception:
+        return {}
+
+
+def save_ledger(cfg, ledger):
+    os.makedirs(cfg["backup_dir"], exist_ok=True)
+    with open(ledger_path(cfg), "w") as f:
+        json.dump(ledger, f, indent=2)
+
+
+def _parse_iso(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def update_ledger(cfg, profile_name, deep_results, now=None):
+    """Fold deep verdicts into the session ledger; annotate AT_RISK.
+
+    AT_RISK = still SIGNED_IN, but the egress IP changed since sign-in or
+    the session age passed the site's risk threshold. Google cancels
+    migrated/IP-shifted sessions server-side roughly a day in; AT_RISK is
+    the early warning that lets the owner plan a relogin before a job
+    fails silently. A server-cancelled session still needs the owner's
+    password — the ledger never promises otherwise.
+    """
+    now = now or datetime.now(timezone.utc)
+    ledger = load_ledger(cfg)
+    risk_age = cfg.get("risk_age_h", {"google": 20})
+    for d in deep_results:
+        if d["verdict"] not in ("SIGNED_IN", "SIGNED_OUT"):
+            continue
+        key = f"{profile_name}|{d['site']}"
+        rec = ledger.get(key, {"deaths": []})
+        ip = d.get("ip")
+        prev = rec.get("last_verdict")
+        if d["verdict"] == "SIGNED_IN":
+            if prev != "SIGNED_IN" or not rec.get("signed_in_since"):
+                rec["signed_in_since"] = now.isoformat()
+                rec["login_ip"] = ip
+            reasons = []
+            if ip and rec.get("login_ip") and ip != rec["login_ip"]:
+                reasons.append(f"egress IP changed {rec['login_ip']} -> {ip}")
+            since = _parse_iso(rec.get("signed_in_since") or "")
+            age_h = (now - since).total_seconds() / 3600 if since else 0
+            limit = risk_age.get(d["site"])
+            if limit and age_h > limit:
+                reasons.append(f"session age {age_h:.0f}h > {limit}h risk threshold")
+            if reasons:
+                d["risk"] = "AT_RISK"
+                d["detail"] = (d.get("detail", "") + " | AT_RISK: " + "; ".join(reasons)).strip(" |")
+            rec["age_h"] = round(age_h, 1)
+        else:  # SIGNED_OUT
+            if prev == "SIGNED_IN":
+                since = _parse_iso(rec.get("signed_in_since") or "")
+                age_h = round((now - since).total_seconds() / 3600, 1) if since else None
+                rec.setdefault("deaths", []).append({
+                    "at": now.isoformat(), "age_h": age_h,
+                    "ip_changed": bool(ip and rec.get("login_ip") and ip != rec["login_ip"]),
+                    "login_ip": rec.get("login_ip"), "death_ip": ip})
+                rec["deaths"] = rec["deaths"][-20:]
+            rec["signed_in_since"] = None
+            rec["login_ip"] = None
+        rec["last_verdict"] = d["verdict"]
+        rec["last_ip"] = ip
+        rec["last_check"] = now.isoformat()
+        ledger[key] = rec
+    save_ledger(cfg, ledger)
+    return deep_results
+
+
+def open_profile_window(cdp, path, entry, cfg, wait_s=25):
+    """Open a window for `path`'s profile in the running browser.
+
+    A browser context exists only for profiles with an open window; a
+    second profile in the same user-data-dir needs its own window before
+    deep checks can see it (the luckngboy Profile 1 blind spot).
+    """
+    base = os.path.basename(path.rstrip("/"))
+    num = "".join(ch for ch in base if ch.isdigit())
+    template = entry.get("profile_launch_cmd")
+    cmd = None
+    if template:
+        cmd = template.format(profile=base, profile_num=num) if isinstance(template, str) else \
+            [a.format(profile=base, profile_num=num) for a in template]
+    else:
+        lc = entry.get("launch_cmd")
+        if isinstance(lc, list) and lc and "open-profile" in lc[0] and num:
+            cmd = [lc[0], num] + lc[2:]
+        elif isinstance(lc, str) and "chrom" in lc:
+            cmd = re.sub(r"--profile-directory=\"[^\"]*\"|--profile-directory=\S+", "", lc).strip() + f' --profile-directory="{base}"'
+    if not cmd:
+        return None
+    log_path = os.path.join(cfg["backup_dir"], "browser-launch.log")
+    try:
+        with open(log_path, "ab") as lf:
+            if isinstance(cmd, list):
+                subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True)
+            else:
+                subprocess.Popen(cmd, shell=True, stdout=lf, stderr=lf, start_new_session=True)
+    except Exception:
+        return None
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        time.sleep(1.5)
+        ctx = _cdp_profile_context(cdp, path)
+        if ctx is not None:
+            return ctx
+    return None
+
+
+def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=True):
+    """Server-side session verdicts via CDP. Verdicts: SIGNED_IN / SIGNED_OUT / NOT_RUNNING / ERROR.
+
+    With launch=True (default) a missing browser is started via the entry's
+    launch_cmd so idle boxes still get real server-side verdicts.
+    """
     port = entry.get("cdp_port")
     sites = sites or entry.get("sites", [])
     out = []
     if not port:
         return [{"site": s, "verdict": "ERROR", "detail": "no cdp_port in config"} for s in sites]
+    launched = False
+    cdp = None
+    ctx = None
+    # Try the configured port first, then every discovered instance port:
+    # the profile's window may live in any of them.
+    discovered = discover_cdp_ports(entry)
+    if not entry.get("discover_all_ports"):
+        discovered = [p for p in discovered if _port_matches_entry(p, entry)]
+    candidate_ports = [port] + [p for p in discovered if p != port]
+    last_err = ""
+    for cand in candidate_ports:
+        try:
+            trial = CDPClient(cand)
+        except Exception as e:
+            last_err = str(e)
+            continue
+        trial_ctx = _cdp_profile_context(trial, path)
+        if trial_ctx is None and launch:
+            trial_ctx = open_profile_window(trial, path, entry, cfg, wait_s=15)
+        if trial_ctx is not None:
+            cdp, ctx = trial, trial_ctx
+            break
+        trial.close()
+    if cdp is None and launch:
+        cdp, launched, err = ensure_browser(entry, cfg)
+        if cdp is None:
+            return [{"site": s, "verdict": "NOT_RUNNING", "detail": err} for s in sites]
+        ctx = _cdp_profile_context(cdp, path) or open_profile_window(cdp, path, entry, cfg)
+    if cdp is None:
+        return [{"site": s, "verdict": "NOT_RUNNING", "detail": f"CDP unreachable: {last_err}"} for s in sites]
     try:
-        cdp = CDPClient(port)
-    except Exception as e:
-        return [{"site": s, "verdict": "NOT_RUNNING", "detail": f"CDP unreachable: {e}"} for s in sites]
-    try:
-        ctx = _cdp_profile_context(cdp, path)
         if ctx is None:
-            return [{"site": s, "verdict": "NOT_RUNNING", "detail": "profile window not open in this browser"} for s in sites]
+            return [{"site": s, "verdict": "NOT_RUNNING", "detail": "profile window not open in any running browser instance"} for s in sites]
+        egress_ip = _probe_egress_ip(cdp, ctx, cfg)
         for sname in sites:
             site = cfg["_sites"].get(sname, {})
             url, js = site.get("deep_url"), site.get("deep_js")
@@ -648,13 +984,15 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25):
                 verdict, detail = "ERROR", str(e)[:120]
             finally:
                 if tid:
-                    try:
-                        cdp.call("Target.closeTarget", {"targetId": tid})
-                    except Exception:
-                        pass
-            out.append({"site": sname, "verdict": verdict, "detail": detail})
-        return out
+                    _cdp_close_target(cdp, tid)
+            out.append({"site": sname, "verdict": verdict, "detail": detail, "ip": egress_ip})
+        return update_ledger(cfg, name, out)
     finally:
+        if launched and entry.get("deep_close_after", True):
+            try:
+                cdp.call("Browser.close")
+            except Exception:
+                pass
         cdp.close()
 
 
@@ -666,13 +1004,14 @@ def warmup_profile(name, path, entry, cfg, settle=4):
     port = entry.get("cdp_port")
     if not port:
         return {"ok": False, "detail": "no cdp_port"}
-    try:
-        cdp = CDPClient(port)
-    except Exception as e:
-        return {"ok": False, "detail": f"CDP unreachable: {e}"}
+    cdp, launched, err = ensure_browser(entry, cfg)
+    if cdp is None:
+        return {"ok": False, "detail": err}
     visited = []
     try:
         ctx = _cdp_profile_context(cdp, path)
+        if ctx is None:
+            ctx = open_profile_window(cdp, path, entry, cfg)
         if ctx is None:
             return {"ok": False, "detail": "profile window not open"}
         for sname in entry.get("sites", []):
@@ -689,13 +1028,15 @@ def warmup_profile(name, path, entry, cfg, settle=4):
                 pass
             finally:
                 if tid:
-                    try:
-                        cdp.call("Target.closeTarget", {"targetId": tid})
-                    except Exception:
-                        pass
+                    _cdp_close_target(cdp, tid)
         time.sleep(2)  # let cookie writes commit
         return {"ok": True, "detail": f"warmed: {','.join(visited)}"}
     finally:
+        if launched and entry.get("deep_close_after", True):
+            try:
+                cdp.call("Browser.close")
+            except Exception:
+                pass
         cdp.close()
 
 
@@ -913,14 +1254,20 @@ def cmd_watch(cfg, args):
     print(f"watch: interval={args.interval}s profiles={len(discover_profiles(cfg))}")
     while True:
         results = [check_profile(n, p, e, cfg) for n, p, e in discover_profiles(cfg)]
-        # Deep (server-side) verdicts for running profiles with CDP: catches
-        # Google-style server sign-outs that cookie checks cannot see.
+        # Deep (server-side) verdicts for every CDP profile, launching the
+        # browser when needed (v1.2.0): catches Google-style server
+        # sign-outs that cookie checks cannot see — including on idle
+        # boxes where no window was open (the old NOT_RUNNING blind spot).
         deep_map = {}
+        deep_fail = {}
         for n, p, e in discover_profiles(cfg):
-            if e.get("cdp_port") and chrome_running_for(p, expand(e["user_data_dir"])):
-                for d in deep_check_profile(n, p, e, cfg):
+            if e.get("cdp_port"):
+                for d in deep_check_profile(n, p, e, cfg, launch=cfg.get("watch_launch", True)):
+                    key = f"{n}|{d['site']}"
                     if d["verdict"] in ("SIGNED_IN", "SIGNED_OUT"):
-                        deep_map[f"{n}|{d['site']}"] = d
+                        deep_map[key] = d
+                    else:
+                        deep_fail[key] = d
         cur = {}
         alerts = []
         for r in results:
@@ -929,11 +1276,31 @@ def cmd_watch(cfg, args):
                 deep = deep_map.get(key)
                 eff = s["verdict"]
                 if deep:
-                    eff = "OK" if deep["verdict"] == "SIGNED_IN" else "LOGGED_OUT"
+                    if deep["verdict"] == "SIGNED_OUT":
+                        eff = "LOGGED_OUT"
+                    elif deep.get("risk") == "AT_RISK":
+                        eff = "AT_RISK"
+                    else:
+                        eff = "OK"
                     s = dict(s, detail=f"deep: {deep['detail']}")
+                elif key in deep_fail:
+                    # Deep check could not run: keep cookie verdict but never
+                    # let it pass silently twice in a row.
+                    fails = int(prev.get(f"_deepfail|{key}", 0)) + 1
+                    cur[f"_deepfail|{key}"] = fails
+                    if fails >= 2:
+                        alerts.append({"at": now_iso(), "profile": r["profile"], "site": s["site"],
+                                       "kind": "deep-unavailable", "detail": deep_fail[key]["detail"]})
+                        print(f"ALERT {r['profile']} {s['site']}: deep check unavailable x{fails} ({deep_fail[key]['detail']})")
+                if deep:
+                    cur[f"_deepfail|{key}"] = 0
                 cur[key] = eff
                 old = prev.get(key)
-                if old and verdict_rank(eff) < verdict_rank(old) and eff in ("LOGGED_OUT", "NO_DB"):
+                if old and eff == "AT_RISK" and old == "OK":
+                    alerts.append({"at": now_iso(), "profile": r["profile"], "site": s["site"],
+                                   "kind": "at-risk", "detail": s["detail"]})
+                    print(f"ALERT {r['profile']} {s['site']}: OK -> AT_RISK ({s['detail']})")
+                elif old and verdict_rank(eff) < verdict_rank(old) and eff in ("LOGGED_OUT", "NO_DB"):
                     alerts.append({"at": now_iso(), "profile": r["profile"], "site": s["site"],
                                    "from": old, "to": eff, "detail": s["detail"]})
                     print(f"ALERT {r['profile']} {s['site']}: {old} -> {eff} ({s['detail']})")
@@ -986,7 +1353,7 @@ def cmd_deep_check(cfg, args):
     for name, path, entry in discover_profiles(cfg):
         if args.profile and args.profile not in (name, entry["name"]):
             continue
-        deep = deep_check_profile(name, path, entry, cfg)
+        deep = deep_check_profile(name, path, entry, cfg, launch=not args.no_launch)
         results.append({"profile": name, "deep": deep})
         if not args.json:
             for d in deep:
@@ -995,6 +1362,24 @@ def cmd_deep_check(cfg, args):
         print(json.dumps({"checked_at": now_iso(), "profiles": results}, indent=2))
     bad = any(d["verdict"] == "SIGNED_OUT" for r in results for d in r["deep"])
     return 1 if bad else 0
+
+
+def cmd_ledger(cfg, args):
+    ledger = load_ledger(cfg)
+    if args.json:
+        print(json.dumps(ledger, indent=2))
+        return 0
+    if not ledger:
+        print("ledger empty (run deep-check or watch first)")
+        return 0
+    for key in sorted(ledger):
+        r = ledger[key]
+        deaths = r.get("deaths", [])
+        last_death = deaths[-1] if deaths else None
+        print(f"{key:<40} {r.get('last_verdict'):<11} since={r.get('signed_in_since') or '-'} "
+              f"age_h={r.get('age_h')} ip={r.get('last_ip')} deaths={len(deaths)}"
+              + (f" last_death_age={last_death.get('age_h')}h ip_changed={last_death.get('ip_changed')}" if last_death else ""))
+    return 0
 
 
 def cmd_warmup(cfg, args):
@@ -1036,7 +1421,8 @@ def main(argv=None):
     r = sub.add_parser("restore"); r.add_argument("--profile", required=True); r.add_argument("--at"); r.add_argument("--force", action="store_true")
     sr = sub.add_parser("safe-restart"); sr.add_argument("--profile", required=True); sr.add_argument("--settle", type=float, default=5.0); sr.add_argument("cmd", nargs=argparse.REMAINDER)
     w = sub.add_parser("watch"); w.add_argument("--interval", type=int, default=900); w.add_argument("--once", action="store_true"); w.add_argument("--alert-cmd", nargs=argparse.REMAINDER)
-    dc = sub.add_parser("deep-check"); dc.add_argument("--profile"); dc.add_argument("--json", action="store_true")
+    dc = sub.add_parser("deep-check"); dc.add_argument("--profile"); dc.add_argument("--json", action="store_true"); dc.add_argument("--no-launch", action="store_true", help="do not start the browser when CDP is unreachable")
+    lg = sub.add_parser("ledger"); lg.add_argument("--json", action="store_true")
     wu = sub.add_parser("warmup"); wu.add_argument("--profile"); wu.add_argument("--snapshot", action="store_true")
     rc = sub.add_parser("recover"); rc.add_argument("--profile", required=True)
     args = ap.parse_args(argv)
@@ -1051,7 +1437,8 @@ def main(argv=None):
         return 2
     return {"check": cmd_check, "snapshot": cmd_snapshot, "restore": cmd_restore,
             "safe-restart": cmd_safe_restart, "watch": cmd_watch,
-            "deep-check": cmd_deep_check, "warmup": cmd_warmup, "recover": cmd_recover}[args.command](cfg, args)
+            "deep-check": cmd_deep_check, "warmup": cmd_warmup, "recover": cmd_recover,
+            "ledger": cmd_ledger}[args.command](cfg, args)
 
 
 if __name__ == "__main__":
