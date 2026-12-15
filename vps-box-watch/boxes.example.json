@@ -1,0 +1,4 @@
+[
+  {"name": "bantaruta", "machine": "m_REPLACE", "key_env": "INSTABOX_KEY_BANTARUTA"},
+  {"name": "buyung", "machine": "m_REPLACE", "key_env": "INSTABOX_KEY_BUYUNG"}
+]
