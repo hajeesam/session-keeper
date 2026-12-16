@@ -257,10 +257,11 @@ check("T20 deep google SIGNED_IN", dv["google"] == "SIGNED_IN", str(dv))
 check("T21 deep x SIGNED_OUT", dv["x"] == "SIGNED_OUT", str(dv))
 check("T22 deep telegram SIGNED_IN", dv["telegram-web"] == "SIGNED_IN", str(dv))
 
-# T23: profile window not open -> NOT_RUNNING
+# T23: profile window not open -> NOT_RUNNING (gate disabled: verdict must not depend on host memory)
 mock2 = MockCDP({"google": 1}, profile_dir_name="Profile 9")
-deep = sk.deep_check_profile("t1", prof, dict(entry, cdp_port=mock2.port), cfg)
+deep = sk.deep_check_profile("t1", prof, dict(entry, cdp_port=mock2.port), dict(cfg, min_mem_mb=0))
 check("T23 deep NOT_RUNNING for other profile", all(d["verdict"] == "NOT_RUNNING" for d in deep), str(deep))
+check("T23b gate-blocked window -> DEFERRED_LOW_MEM", all(d["verdict"] == "DEFERRED_LOW_MEM" for d in sk.deep_check_profile("t1", "/nope/Profile 9", dict(entry, cdp_port=mock.port), dict(cfg, min_mem_mb=10**9))), "gate verdict")
 
 # T24: warmup visits sites
 w = sk.warmup_profile("t1", prof, entry, cfg, settle=0.1)
@@ -396,7 +397,7 @@ fc = _FakeCDP()
 low = {"mem_available_mb_override": 800, "min_mem_mb": 1500}
 check("T36 memory gate blocks under pressure", sk.memory_gate(fc, low) is False and fc.closed == ["b1"], str(fc.closed))
 check("T37 memory gate passes when healthy", sk.memory_gate(fc, {"mem_available_mb_override": 4000}) is True)
-check("T38 open_profile_window defers under pressure", sk.open_profile_window(fc, "/p", {}, low) is None)
+check("T38 open_profile_window defers under pressure", sk.open_profile_window(fc, "/p", {}, low) == "DEFERRED")
 
 print(f"RESULT: {PASS} PASS, {FAIL} FAIL")
 sys.exit(0 if FAIL == 0 else 1)

@@ -71,13 +71,13 @@ BUILTIN_SITES = {
                "login_url": "https://accounts.google.com/ServiceLogin?continue=https://mail.google.com/mail/u/0/&service=mail"},
     "x": {"hosts": [".x.com", ".twitter.com"], "cookies": ["auth_token"],
           "deep_url": "https://x.com/home",
-          "deep_js": "(function(){if(document.querySelector('[data-testid=\"SideNav_AccountSwitcher_Button\"]'))return JSON.stringify({s:1,d:'home timeline'});if(location.href.indexOf('/i/flow/login')>-1)return JSON.stringify({s:0,d:'login flow'});return JSON.stringify({s:-1,d:location.href});})()",
+          "deep_js": "(function(){var h=location.href;if(h.indexOf('/account/access')>-1)return JSON.stringify({s:0,d:'account access interstitial (locked/restricted)'});if(document.querySelector('[data-testid=\"SideNav_AccountSwitcher_Button\"],[data-testid=\"AppTabBar_Home_Link\"],[data-testid=\"SideNav_NewTweet_Button\"]'))return JSON.stringify({s:1,d:'home timeline'});if(h.indexOf('/i/flow/login')>-1||h.indexOf('/login')>-1)return JSON.stringify({s:0,d:'login flow'});if(document.querySelector('a[href=\"/login\"],a[href=\"/i/flow/login\"]')&&(h==='https://x.com/'||h==='https://x.com'))return JSON.stringify({s:0,d:'landing with login CTA'});return JSON.stringify({s:-1,d:h});})()",
           "warmup_url": "https://x.com/home",
           "login_url": "https://x.com/i/flow/login"},
     "telegram-web": {"hosts": [".telegram.org"], "cookies": [],
                      "storage_markers": ["auth_key", "dc2_auth_key", "dc4_auth_key", "dc5_auth_key"],
                      "deep_url": "https://web.telegram.org/k/",
-                     "deep_js": "(function(){try{var k=Object.keys(localStorage).filter(function(x){return x.indexOf('auth_key')>-1;});if(k.length)return JSON.stringify({s:1,d:'auth_key present'});}catch(e){}return JSON.stringify({s:-1,d:location.href});})()",
+                     "deep_js": "(function(){try{var k=Object.keys(localStorage).filter(function(x){return x.indexOf('auth_key')>-1||x==='user_auth';});if(k.length)return JSON.stringify({s:1,d:'auth_key present'});}catch(e){}if(document.querySelector('.chatlist,#column-left,.ChatList'))return JSON.stringify({s:1,d:'chat list visible'});if(document.querySelector('input[type=\"tel\"],.login-form,#auth-pages'))return JSON.stringify({s:0,d:'login form'});return JSON.stringify({s:-1,d:location.href});})()",
                      "warmup_url": "https://web.telegram.org/k/",
                      "login_url": "https://web.telegram.org/k/"},
     "github": {"hosts": [".github.com"], "cookies": ["user_session"]},
@@ -973,7 +973,7 @@ def open_profile_window(cdp, path, entry, cfg, wait_s=25):
     deep checks can see it (the luckngboy Profile 1 blind spot).
     """
     if not memory_gate(cdp, cfg):
-        return None  # caller defers; opening now risks killing Chrome
+        return "DEFERRED"  # caller defers; opening now risks killing Chrome
     base = os.path.basename(path.rstrip("/"))
     num = "".join(ch for ch in base if ch.isdigit())
     template = entry.get("profile_launch_cmd")
@@ -1030,9 +1030,9 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=45, launch=Tr
     last_err = ""
     opened_window = False
     if launch and cdp is not None and not memory_gate(cdp, cfg):
-        return [{"site": s["name"], "verdict": "DEFERRED_LOW_MEM",
+        return [{"site": s, "verdict": "DEFERRED_LOW_MEM",
                  "detail": f"MemAvailable {mem_available_mb(cfg)}MB < {cfg.get('min_mem_mb', 1500)}MB; deferred to next cycle",
-                 "ip": egress_ip(cfg)} for s in entry.get("sites", [])]
+                 "ip": ""} for s in entry.get("sites", [])]
     for cand in candidate_ports:
         try:
             trial = CDPClient(cand)
@@ -1042,6 +1042,11 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=45, launch=Tr
         trial_ctx = _cdp_profile_context(trial, path)
         if trial_ctx is None and launch:
             trial_ctx = open_profile_window(trial, path, entry, cfg, wait_s=15)
+            if trial_ctx == "DEFERRED":
+                trial.close()
+                return [{"site": s, "verdict": "DEFERRED_LOW_MEM",
+                         "detail": f"MemAvailable {mem_available_mb(cfg)}MB; window open deferred",
+                         "ip": ""} for s in entry.get("sites", [])]
             opened_window = trial_ctx is not None
         if trial_ctx is not None:
             cdp, ctx = trial, trial_ctx
@@ -1054,6 +1059,10 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=45, launch=Tr
         ctx = _cdp_profile_context(cdp, path)
         if ctx is None:
             ctx = open_profile_window(cdp, path, entry, cfg)
+            if ctx == "DEFERRED":
+                return [{"site": s, "verdict": "DEFERRED_LOW_MEM",
+                         "detail": f"MemAvailable {mem_available_mb(cfg)}MB; window open deferred",
+                         "ip": ""} for s in entry.get("sites", [])]
             opened_window = ctx is not None
     if cdp is None:
         return [{"site": s, "verdict": "NOT_RUNNING", "detail": f"CDP unreachable: {last_err}"} for s in sites]
