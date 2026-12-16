@@ -1007,7 +1007,7 @@ def open_profile_window(cdp, path, entry, cfg, wait_s=25):
     return None
 
 
-def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=True):
+def deep_check_profile(name, path, entry, cfg, sites=None, timeout=45, launch=True):
     """Server-side session verdicts via CDP. Verdicts: SIGNED_IN / SIGNED_OUT / NOT_RUNNING / ERROR.
 
     With launch=True (default) a missing browser is started via the entry's
@@ -1067,30 +1067,42 @@ def deep_check_profile(name, path, entry, cfg, sites=None, timeout=25, launch=Tr
             if not url or not js:
                 out.append({"site": sname, "verdict": "ERROR", "detail": "no deep probe defined"})
                 continue
-            tid = sid = None
             verdict, detail = "ERROR", "probe timeout"
-            try:
-                tid, sid = _cdp_open(cdp, url, ctx)
-                deadline = time.time() + timeout
-                while time.time() < deadline:
-                    val = _cdp_evaluate(cdp, sid, js)
-                    if val:
+            # Two attempts: a cold-launched browser often needs the first
+            # navigation just to warm its network service; the retry runs
+            # warm. On timeout, record the last location for diagnosis.
+            for attempt in range(2):
+                tid = sid = None
+                try:
+                    tid, sid = _cdp_open(cdp, url, ctx)
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        val = _cdp_evaluate(cdp, sid, js)
+                        if val:
+                            try:
+                                obj = json.loads(val)
+                            except Exception:
+                                obj = {}
+                            if obj.get("s") == 1:
+                                verdict, detail = "SIGNED_IN", obj.get("d", "")
+                                break
+                            if obj.get("s") == 0:
+                                verdict, detail = "SIGNED_OUT", obj.get("d", "")
+                                break
+                        time.sleep(1)
+                    if verdict == "ERROR":
                         try:
-                            obj = json.loads(val)
+                            loc = _cdp_evaluate(cdp, sid, "location.href") or ""
+                            detail = f"probe timeout @ {str(loc)[:80]}"
                         except Exception:
-                            obj = {}
-                        if obj.get("s") == 1:
-                            verdict, detail = "SIGNED_IN", obj.get("d", "")
-                            break
-                        if obj.get("s") == 0:
-                            verdict, detail = "SIGNED_OUT", obj.get("d", "")
-                            break
-                    time.sleep(1)
-            except Exception as e:
-                verdict, detail = "ERROR", str(e)[:120]
-            finally:
-                if tid:
-                    _cdp_close_target(cdp, tid)
+                            pass
+                except Exception as e:
+                    verdict, detail = "ERROR", str(e)[:120]
+                finally:
+                    if tid:
+                        _cdp_close_target(cdp, tid)
+                if verdict != "ERROR":
+                    break
             out.append({"site": sname, "verdict": verdict, "detail": detail, "ip": egress_ip})
         # Window hygiene: a profile window opened only for this check
         # keeps its renderers alive afterwards; under memory pressure
