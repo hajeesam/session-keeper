@@ -1228,7 +1228,10 @@ def close_profile_chrome(path, entry):
 def relaunch_profile(entry, captured_cmdline=None):
     cmd = entry.get("launch_cmd")
     if cmd:
-        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        # String launch_cmds need shell=True; without it Popen treats the
+        # whole string as one filename (FileNotFoundError on boxes).
+        subprocess.Popen(cmd, shell=isinstance(cmd, str), stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
         return "launch_cmd"
     if captured_cmdline:
         subprocess.Popen(captured_cmdline, shell=True, stdout=subprocess.DEVNULL,

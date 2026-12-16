@@ -262,6 +262,7 @@ mock2 = MockCDP({"google": 1}, profile_dir_name="Profile 9")
 deep = sk.deep_check_profile("t1", prof, dict(entry, cdp_port=mock2.port), dict(cfg, min_mem_mb=0))
 check("T23 deep NOT_RUNNING for other profile", all(d["verdict"] == "NOT_RUNNING" for d in deep), str(deep))
 check("T23b gate-blocked window -> DEFERRED_LOW_MEM", all(d["verdict"] == "DEFERRED_LOW_MEM" for d in sk.deep_check_profile("t1", "/nope/Profile 9", dict(entry, cdp_port=mock.port), dict(cfg, min_mem_mb=10**9))), "gate verdict")
+check("T23c string launch_cmd relaunches via shell", sk.relaunch_profile({"launch_cmd": "true --flag"}) == "launch_cmd")
 
 # T24: warmup visits sites
 w = sk.warmup_profile("t1", prof, entry, cfg, settle=0.1)
