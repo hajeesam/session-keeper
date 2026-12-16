@@ -1419,6 +1419,9 @@ def cmd_watch(cfg, args):
             _rotation_next = prev["_rotation_offset"]
             print(f"watch: low memory ({mem_available_mb(cfg)}MB); deep-checking rotating slice "
                   f"{[n for n, _, _ in cdp_profiles]} of {len(ordered)} profiles")
+        if not cfg.get("deep_check_enabled", True):
+            cdp_profiles = []
+            print("watch: deep-check disabled by config (cookie verdicts only)")
         for n, p, e in cdp_profiles:
             if e.get("cdp_port"):
                 for d in deep_check_profile(n, p, e, cfg, launch=cfg.get("watch_launch", True)):

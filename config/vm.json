@@ -186,5 +186,6 @@
   "watch_launch": true,
   "risk_age_h": {
     "google": 20
-  }
+  },
+  "deep_check_enabled": false
 }
