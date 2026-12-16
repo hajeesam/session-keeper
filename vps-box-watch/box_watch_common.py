@@ -36,10 +36,21 @@ def run_box(box, timeout_s=600, poll_s=15):
                                    resume_fn=resume_fn_for(box))
     rec["status"] = status
     rec["exit_code"] = rc
+    # Flags read the full captured output (watch + ledger). signed_out
+    # keys on the ledger verdict or an ALERT logout transition, so a
+    # first-sight "- -> LOGGED_OUT" line for an empty Default profile
+    # does not masquerade as an active-profile sign-out.
+    ledger_part = out.split("---LEDGER---")[-1] if "---LEDGER---" in out else out
+    alert_lines = [ln for ln in out.splitlines()
+                   if ln.startswith(("ALERT", "RECOVER"))]
     rec["alert"] = "ALERT" in out
-    rec["signed_out"] = "SIGNED_OUT" in out or "LOGGED_OUT" in out
+    rec["signed_out"] = ("SIGNED_OUT" in ledger_part
+                         or any("LOGGED_OUT" in ln or "SIGNED_OUT" in ln
+                                for ln in alert_lines))
     rec["at_risk"] = "AT_RISK" in out
-    rec["deep_unavailable"] = "deep-unavailable" in out
+    rec["deep_unavailable"] = ("deep check unavailable" in out
+                               or "deep-unavailable" in out)
+    rec["alert_lines"] = alert_lines
     rec["tail"] = out[-1500:]
     return rec
 

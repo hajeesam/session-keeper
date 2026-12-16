@@ -92,9 +92,12 @@ def detached_run(exec_fn, cmd, timeout_s=600, poll_s=15, run_id=None, sleep=time
     run_id = run_id or time.strftime("%Y%m%d%H%M%S", time.gmtime()) + f"-{os.getpid()}"
     out_f = f"{RUN_DIR}/{run_id}.out"
     rc_f = f"{RUN_DIR}/{run_id}.rc"
+    # Brace-group the whole cmd before redirecting: without it, `> out`
+    # binds only to the last `;`-separated command, so earlier commands'
+    # stdout (e.g. the watch output before the ledger) is silently lost.
     start_cmd = (
         f"mkdir -p {RUN_DIR} && "
-        f"nohup bash -c '{cmd} > {out_f} 2>&1; echo $? > {rc_f}' >/dev/null 2>&1 & "
+        f"nohup bash -c '{{ {cmd}; }} > {out_f} 2>&1; echo $? > {rc_f}' >/dev/null 2>&1 & "
         f"echo STARTED-{run_id}")
     started = False
     for attempt in range(3):

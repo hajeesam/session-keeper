@@ -62,5 +62,41 @@ rc, out, status = de.detached_run(sb, "check", timeout_s=60, poll_s=0, run_id="t
                                   resume_fn=lambda: setattr(sb, "resumed", True) or True)
 check("T6 resume-before-exec recovers suspended box", status == "done" and sb.resumed, status)
 
+# T7 start command brace-groups cmd so the redirect captures every
+# `;`-separated command's stdout, not only the last one's.
+class CaptureBox(FakeBox):
+    def __init__(self):
+        super().__init__(polls_until_done=1)
+        self.start_cmd = ""
+    def __call__(self, cmd):
+        if "nohup" in cmd:
+            self.start_cmd = cmd
+        return super().__call__(cmd)
+cb = CaptureBox()
+de.detached_run(cb, "watch; echo ---LEDGER---; ledger", timeout_s=60, poll_s=0,
+                run_id="t7", sleep=lambda s: None)
+check("T7 start cmd brace-groups output redirect",
+      "{ watch; echo ---LEDGER---; ledger; } >" in cb.start_cmd, cb.start_cmd)
+
+# T8 flags on full watch+ledger output: empty-Default first sight is not
+# an active sign-out; ALERT logout and deep-unavailable are caught.
+full = ("watch: interval=900s profiles=3\n"
+        "chromium/Default google: - -> LOGGED_OUT\n"
+        "ALERT chromium/Profile 1 google: deep check unavailable x2 (probe timeout)\n"
+        "---LEDGER---\n"
+        "chromium/Profile 1|google SIGNED_IN since=x age_h=1.0 ip=1.2.3.4 deaths=0")
+common.detached_run = lambda fn, cmd, timeout_s=600, poll_s=15, resume_fn=None: (0, full, "done")
+rec = common.run_box({"name": "b3", "machine": "m3", "key_env": "K1"})
+check("T8a Default first-sight not signed_out", rec["signed_out"] is False, str(rec))
+check("T8b deep-unavailable flagged", rec["deep_unavailable"] and rec["alert"], str(rec))
+check("T8c alert_lines captured", len(rec["alert_lines"]) == 1, str(rec))
+full2 = ("ALERT chromium/Profile 1 google: OK -> LOGGED_OUT (deep: signed out)\n"
+         "RECOVER chromium/Profile 1: NEEDS_MANUAL_LOGIN\n"
+         "---LEDGER---\n"
+         "chromium/Profile 1|google SIGNED_OUT since=- age_h=None ip=1.2.3.4 deaths=1")
+common.detached_run = lambda fn, cmd, timeout_s=600, poll_s=15, resume_fn=None: (0, full2, "done")
+rec = common.run_box({"name": "b4", "machine": "m4", "key_env": "K1"})
+check("T8d ALERT logout signed_out", rec["signed_out"] is True, str(rec))
+
 print(f"RESULT: {PASS} PASS, {FAIL} FAIL")
 sys.exit(0 if FAIL == 0 else 1)

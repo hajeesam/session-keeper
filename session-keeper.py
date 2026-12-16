@@ -904,6 +904,9 @@ def memory_gate(cdp, cfg, keep_ctx=None):
     if mem_available_mb(cfg) >= threshold:
         return True
     close_idle_pages(cdp, keep_ctx=keep_ctx)
+    # Extreme pressure: never open a new window; cookie verdicts only.
+    if mem_available_mb(cfg) < cfg.get("extreme_mem_mb", 900):
+        return False
     return mem_available_mb(cfg) >= threshold
 
 
@@ -1407,7 +1410,8 @@ def cmd_watch(cfg, args):
         cdp_profiles = [(n, p, e) for n, p, e in discover_profiles(cfg) if e.get("cdp_port")]
         lowmem = mem_available_mb(cfg) < cfg.get("min_mem_mb", 1500)
         if lowmem and len(cdp_profiles) > cfg.get("profiles_per_cycle_lowmem", 3):
-            per = cfg.get("profiles_per_cycle_lowmem", 3)
+            # Extreme pressure (<900MB real headroom): slice of 2.
+            per = 2 if mem_available_mb(cfg) < cfg.get("extreme_mem_mb", 900) else cfg.get("profiles_per_cycle_lowmem", 3)
             offset = int(prev.get("_rotation_offset", 0)) % len(cdp_profiles)
             ordered = cdp_profiles[offset:] + cdp_profiles[:offset]
             cdp_profiles = ordered[:per]
